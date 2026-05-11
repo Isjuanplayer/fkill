@@ -3,7 +3,7 @@ import path from 'node:path';
 import {taskkill} from 'taskkill';
 import {execa} from 'execa';
 import {portToPid} from 'pid-port';
-import {processExistsMultiple, filterExistingProcesses} from 'process-exists';
+import {processExists, processExistsMultiple, filterExistingProcesses} from 'process-exists';
 import psList from 'ps-list';
 
 // If we check too soon, we're unlikely to see process killed so we essentially wait 3*ALIVE_CHECK_MIN_INTERVAL before the second check while producing unnecessary load.
@@ -196,6 +196,71 @@ const getCurrentProcessParentsPID = processes => {
 	return pids;
 };
 
+const getDescendantProcessIds = (processes, pid) => {
+	const childrenByParent = new Map();
+
+	for (const process_ of processes) {
+		if (!childrenByParent.has(process_.ppid)) {
+			childrenByParent.set(process_.ppid, []);
+		}
+
+		childrenByParent.get(process_.ppid).push(process_.pid);
+	}
+
+	const descendantPids = [];
+	const queue = [...(childrenByParent.get(pid) ?? [])];
+	const seen = new Set([pid]);
+
+	while (queue.length > 0) {
+		const childPid = queue.shift();
+
+		if (seen.has(childPid)) {
+			continue;
+		}
+
+		seen.add(childPid);
+		descendantPids.push(childPid);
+		queue.push(...(childrenByParent.get(childPid) ?? []));
+	}
+
+	return descendantPids.reverse();
+};
+
+const getProcessIdsByName = (processes, name, options) => processes
+	.filter(process_ => options.ignoreCase
+		? process_.name.toLowerCase() === name.toLowerCase()
+		: process_.name === name)
+	.map(process_ => process_.pid);
+
+const killIgnoringAlreadyExited = async (pid, options) => {
+	try {
+		await kill(pid, options);
+	} catch (error) {
+		if (await processExists(pid)) {
+			throw error;
+		}
+	}
+};
+
+const killProcessTree = async (input, options) => {
+	if (process.platform === 'win32' || options.tree === false || (typeof input === 'number' && input < 0)) {
+		return;
+	}
+
+	const processes = await psList();
+	const pids = typeof input === 'number'
+		? [input]
+		: getProcessIdsByName(processes, input, options);
+
+	const currentProcessPids = new Set(getCurrentProcessParentsPID(processes));
+	const descendantPids = pids.flatMap(pid => getDescendantProcessIds(processes, pid))
+		.filter(pid => !currentProcessPids.has(pid));
+
+	await Promise.all(descendantPids.map(async pid => {
+		await killIgnoringAlreadyExited(pid, options);
+	}));
+};
+
 const waitForProcessExit = async (parsedInputsMap, timeout, silent) => {
 	const endTime = Date.now() + timeout;
 	let interval = ALIVE_CHECK_MIN_INTERVAL;
@@ -246,6 +311,7 @@ const killWithLimits = async (input, options) => {
 		return;
 	}
 
+	await killProcessTree(input, options);
 	await kill(input, options);
 };
 

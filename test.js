@@ -135,6 +135,7 @@ test('don\'t kill self', async () => {
 	await delay(100);
 	assert.strictEqual(await processExists(pid), true);
 	Object.defineProperty(process, 'pid', {value: originalFkillPid});
+	await fkill(pid, {force: true});
 });
 
 test('don\'t kill `fkill` when killing `node` or `node.exe`', async () => {
@@ -213,6 +214,24 @@ test('force works properly for process ignoring SIGTERM', async () => {
 	assert.strictEqual(await processExists(pid), true);
 	await fkill(pid, {force: true});
 	await noopProcessKilled(pid);
+});
+
+test('kill process tree', async () => {
+	const child = childProcess.spawn(process.execPath, ['fixture-tree.js'], {
+		stdio: 'ignore',
+	});
+
+	const {pid} = child;
+	await waitForReady(pid);
+	const childPid = Number(fs.readFileSync(path.join(os.tmpdir(), `fkill-ready-${pid}`), 'utf8'));
+
+	assert.strictEqual(await processExists(pid), true);
+	assert.strictEqual(await processExists(childPid), true);
+
+	await fkill(pid, {force: true});
+
+	await noopProcessKilled(pid);
+	await noopProcessKilled(childPid);
 });
 
 test('forceAfterTimeout works properly for process ignoring SIGTERM', async () => {
